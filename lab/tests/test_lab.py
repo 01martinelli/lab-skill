@@ -1490,7 +1490,9 @@ class OpenReport(Base):
     def test_no_open_under_lab_no_open_or_from_render_and_demo(self):
         m, r = self.rig()
         os.environ["LAB_NO_OPEN"] = "1"
-        self.assertIn("report not opened (LAB_NO_OPEN is set)", self.go(m, "E1"))
+        out_e1 = self.go(m, "E1")
+        self.assertIn("report not opened (LAB_NO_OPEN is set)", out_e1)
+        self.assertIn("report NOT opened yet", out_e1)
         self.assertIn("report not opened (LAB_NO_OPEN is set)", self.go(m, "open"))
         self.assertEqual(r.calls, [])
         del os.environ["LAB_NO_OPEN"]

@@ -4,6 +4,8 @@ The version lives in `version:` in `lab/SKILL.md` and in `SKILL_VERSION` in `lab
 
 ## [Unreleased]
 
+- Fix: the report could stay closed when the main session ran steps in the background with `LAB_NO_OPEN=1`. SKILL.md now limits that variable to tests and sub-agents and asks for `open` right after the first `render`; a step run with it set now prints `!! report NOT opened yet` until the report has been opened once.
+
 ## [0.6.0] - 2026-12-18
 
 First public release.

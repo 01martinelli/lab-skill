@@ -444,6 +444,8 @@ def open_report(force=False):
     try:
         if os.environ.get("LAB_NO_OPEN"):      # tests, scripted checks, background agents: never touch a browser
             print(f"report not opened (LAB_NO_OPEN is set): {path}")
+            if not os.path.exists(mark):
+                print("!! report NOT opened yet: the user is not looking at it. Run: python3 -I run_lab.py open (without LAB_NO_OPEN)")
             return 0
         if os.path.exists(mark) and not force:
             return 0
