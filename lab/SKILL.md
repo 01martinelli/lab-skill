@@ -1,6 +1,6 @@
 ---
 name: lab
-version: 0.6.0
+version: 0.6.1
 description: Build a local lab to test case hypotheses. Use when docs do not settle it.
 triggers: [support lab, build a lab, reproduce the case in a lab, test in a lab, rebuild the lab]
 metadata:

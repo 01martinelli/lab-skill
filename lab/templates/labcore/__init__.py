@@ -12,7 +12,7 @@ the browser) with report_ui.html (the page itself, static), deliver (reply, repr
 (content check, bundle), commands (command line, scaffold), doctor (first-run checks), stack_helpers (Docker),
 lab_tools (registry, fidelity, vault memory). Standard library only.
 """
-SKILL_VERSION = "0.6.0"
+SKILL_VERSION = "0.6.1"
 STATE_SCHEMA = 2
 
 from . import stack_helpers, lab_tools, core, plan, report, deliver, leaks, commands, doctor  # noqa: E402
