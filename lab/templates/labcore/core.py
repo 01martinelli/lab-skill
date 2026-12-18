@@ -673,6 +673,8 @@ def write_summary(st, summary, answer, limits, hold=None, next_steps=None, custo
     """Call after the last scenario. summary: the short answer for the engineer. answer: what it changes for the reply
     (notes to the engineer: never pasted into customer text). limits: what the lab does not prove. hold: what must not
     be told to the customer yet. next_steps: the next step in the lab.
+    summary, answer, limits, hold and next_steps are lists of short lines; a single string is accepted and becomes one line
+    (the report walks these as lists: a bare string used to be drawn one letter per line).
     customer: the ONLY source of customer text (`handoff`, `package`), written to the customer in their own terms, with
     no lab words: dict(name="Dana", verdict="one sentence", facts=[up to 3, with numbers], try_this="the one thing to
     try", look_for="what to look at in the output", asks=[up to 2 of dict(ask=, why=, request=)], not_tested="one limit",
@@ -684,7 +686,9 @@ def write_summary(st, summary, answer, limits, hold=None, next_steps=None, custo
         if len(customer.get("facts") or []) > 3 or len(customer.get("asks") or []) > 2:
             raise ValueError("write_summary(customer=...): at most 3 facts and 2 asks; a reply that needs more is not ready")
         st["meta"]["customer"] = customer
-    st["meta"].update(summary=summary, answer=answer, limits=limits, hold=list(hold or []), next_steps=list(next_steps or []), teardown=L.TEARDOWN)
+    def lines(v):
+        return [v] if isinstance(v, str) else list(v or [])
+    st["meta"].update(summary=lines(summary), answer=lines(answer), limits=lines(limits), hold=lines(hold), next_steps=lines(next_steps), teardown=L.TEARDOWN)
     save_state(st)
 
 

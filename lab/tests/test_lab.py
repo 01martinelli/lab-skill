@@ -1963,6 +1963,11 @@ class ReportViewModel(Base):
         self.run_cmd(m, "E1", "C0", "C1")                     # one survivor, no reversal
         st = m.load_state()
         m.write_summary(st, ["The filter drops them."], ["Tell them to remove the filter."], ["l"])
+        m.write_summary(st, "A bare string.", "A note.", "A limit.", hold="Wait.", next_steps="Next.")
+        for k in ("summary", "answer", "limits", "hold", "next_steps"):
+            self.assertIsInstance(st["meta"][k], list)
+            self.assertEqual(len(st["meta"][k]), 1)
+        m.write_summary(st, ["The filter drops them."], ["Tell them to remove the filter."], ["l"])
         vm = self.model(m)
         self.assertEqual(vm["verdict"]["tell"], [])
         self.assertIn("Tell them to remove the filter.", vm["verdict"]["hold"])

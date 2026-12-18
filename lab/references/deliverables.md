@@ -18,7 +18,7 @@ Exit code 0 only when `reply.md` was written, passes `lint` and the content chec
 
 ## The customer block
 
-`meta.answer` (the second argument of `write_summary`) is a note to the engineer and is never pasted anywhere a customer reads. Customer text comes only from:
+`summary`, `answer`, `limits`, `hold` and `next_steps` are lists of short lines (one string is taken as one line). `meta.answer` (the second argument of `write_summary`) is a note to the engineer and is never pasted anywhere a customer reads. Customer text comes only from:
 
 ```python
 write_summary(st, summary, answer, limits, hold=[...], next_steps=[...], customer=dict(
