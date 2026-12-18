@@ -6,13 +6,29 @@ A Claude Code skill that builds a real local lab on Docker (Elasticsearch, Kiban
 
 Claude Code (started at least once), Docker with a running engine and about 6 GiB of memory, and python3 3.9 or newer. macOS or Linux; on Windows use WSL2. Nothing to install with pip.
 
+Missing something? On macOS with Homebrew, copy these (skip what you already have):
+
+```sh
+curl -fsSL https://claude.ai/install.sh | bash   # Claude Code, then run: claude
+brew install --cask docker-desktop                # Docker, then open it once
+brew install python                               # python3 (3.9 or newer)
+```
+
+Check before you install (every line should print a version, and `docker info` should not fail):
+
+```sh
+python3 --version && docker --version && docker info > /dev/null && echo "Docker is running" && claude --version
+```
+
+Docker Desktop: Settings, Resources, Memory, 6 GiB or more. On Linux, install Docker Engine from the [Docker docs](https://docs.docker.com/engine/install/) and python3 from your package manager.
+
 ## Install
 
 ```sh
 d=$(mktemp -d) && cd "$d" && curl -fsSLO https://github.com/01martinelli/lab-skill/releases/latest/download/lab-skill.tar.gz -O https://github.com/01martinelli/lab-skill/releases/latest/download/lab-skill.tar.gz.sha256 && shasum -a 256 -c lab-skill.tar.gz.sha256 && tar -xzf lab-skill.tar.gz && bash lab-skill-*/install.sh
 ```
 
-On Linux without `shasum`, use `sha256sum -c`. The installer copies the skill to `~/.claude/skills/lab`, runs the skill's tests and its `doctor`, and tells you in plain words whether the computer is ready. Then type `/reload-skills` and `/lab` in Claude Code.
+On Linux without `shasum`, use `sha256sum -c`. The installer copies the skill to `~/.claude/skills/lab`, runs the skill's tests and its `doctor`, and tells you in plain words whether the computer is ready. Then start Claude Code (restart it if it was open) and type `/lab`.
 
 If a `lab` skill is already there and this installer did not put it there, it stops and changes nothing. Add `--replace` to the last command to move that copy to `~/.claude/skill-backups/` and install this one.
 
@@ -28,19 +44,11 @@ bash ~/.claude/skills/lab/.dist/uninstall.sh
 
 It keeps a copy in `~/.claude/skill-backups/`; add `--delete` to keep none.
 
-## First use
+## Use it
 
-In Claude Code, ask for a lab ("build a lab to test why X happens on 9.5.4"), or run the three commands yourself:
+Open Claude Code and type `/lab`. Then say what you want tested, for example "why does X happen on 9.5.4". Claude reads what you give it, writes the plan, builds the lab on Docker, runs it, and opens the report. You only answer its questions and read the result. When you are done, ask it to remove the lab.
 
-```sh
-python3 -I ~/.claude/skills/lab/templates/run_lab.py new ~/labs/demo/lab/lab1   # create the lab
-cd ~/labs/demo/lab/lab1                                                         # then edit run_lab.py
-python3 -I run_lab.py plan                                                      # check the plan
-python3 -I run_lab.py all                                                       # run it, report.html follows
-python3 -I run_lab.py teardown --yes                                            # remove this lab's containers
-```
-
-`lab/SKILL.md` is the manual the agent follows; `lab/references/method.md` explains the method.
+`lab/SKILL.md` is the manual Claude follows; `lab/references/method.md` explains the method.
 
 ## What it never does
 
