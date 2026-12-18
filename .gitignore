@@ -1,0 +1,17 @@
+# build output: the archive goes to a GitHub release, never into git
+dist/
+# staging notes, not part of the repository
+KB-howto-install-lab-skill.md
+OWNER-CHECKLIST.md
+# machine files
+__pycache__/
+*.pyc
+.DS_Store
+# lab output must never be committed
+lab-index.jsonl
+lab-gotchas.md
+vault/
+results/
+report.html
+report_share.html
+.lab-secret

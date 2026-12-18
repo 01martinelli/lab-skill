@@ -1,0 +1,41 @@
+# Every file of the repository, one per line. build-release stops on a file that is not here and on a listed
+# file that is missing. Read a new file before you add its line.
+
+[archive]
+# shipped in lab-skill-<version>.tar.gz
+README.md
+CHANGELOG.md
+LICENSE
+SECURITY.md
+install.sh
+uninstall.sh
+lab/SKILL.md
+lab/references/deliverables.md
+lab/references/elastic-gotchas.md
+lab/references/method.md
+lab/references/scientific-basis.md
+lab/references/stack-recipes.md
+lab/templates/agent_brief.md
+lab/templates/labcore/__init__.py
+lab/templates/labcore/commands.py
+lab/templates/labcore/core.py
+lab/templates/labcore/deliver.py
+lab/templates/labcore/doctor.py
+lab/templates/labcore/lab_tools.py
+lab/templates/labcore/leaks.py
+lab/templates/labcore/plan.py
+lab/templates/labcore/report.py
+lab/templates/labcore/report_ui.html
+lab/templates/labcore/stack_helpers.py
+lab/templates/run_lab.py
+lab/tests/fixtures/reply_inconclusive.md
+lab/tests/fixtures/reply_settled.md
+lab/tests/test_lab.py
+
+[repo]
+# repository only
+.gitignore
+build-release
+release-manifest.txt
+release-allowlist.txt
+tests/e2e.sh

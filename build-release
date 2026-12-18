@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""build-release - check this repository and package the "lab" skill into one versioned archive.
+
+Usage (from the repository root):
+  python3 build-release                 # gate, tests, then dist/lab-skill-<version>.tar.gz and its .sha256
+  python3 build-release --check         # the gate and the tests only, write nothing (the final leak check)
+  python3 build-release --print-hits    # print every scan hit as an allow-list line, write nothing
+  python3 build-release --force         # rebuild a version whose archive already exists with other content
+
+What it writes (in --out, default ./dist):
+  lab-skill-<version>.tar.gz and .sha256   the release
+  lab-skill.tar.gz and .sha256             the same bytes under a name without the version, so that
+                                           <repo>/releases/latest/download/lab-skill.tar.gz always works
+
+The gate. Any failure stops the build and nothing is written:
+  1. Every file in the tree is listed in release-manifest.txt, and every listed file exists. No symlinks.
+  2. `version:` in lab/SKILL.md equals SKILL_VERSION in lab/templates/labcore/__init__.py and has a
+     `## [<version>]` entry in CHANGELOG.md.
+  3. No home folder path (under Users or home), no e-mail address outside the reserved example domains,
+     no case number other than the two synthetic ones the tests use. These three have no allow-list.
+  4. The skill's own leak scanner (lab/templates/labcore/leaks.py, profile "engineering", plus the names in your
+     local leak-names.txt) and a short list of internal words run over every listed file. Every hit must be a
+     reviewed line in release-allowlist.txt. The scanner was written for small outgoing bundles, so on source code
+     it reports the fake secrets of the tests and paths such as ~/ ; that is why each one is listed and reviewed.
+  5. No per-case memory in the skill folder (lab-index.jsonl, `<!-- lab:` blocks in the gotchas).
+  6. No {REPO_URL}, {RELEASE_URL} or {KB_URL} placeholder in a shipped file (unless --allow-placeholders, for staging).
+  7. The skill's unit tests pass on a staged copy (LAB_NO_OPEN=1, python3 -I -B), and both shell scripts parse.
+The archive is deterministic: the same tree gives the same SHA-256.
+
+Nothing is published, pushed or uploaded by this script. Standard library only, Python 3.9+.
+"""
+import argparse, gzip, hashlib, io, json, os, re, shutil, subprocess, sys, tarfile, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SKILL = "lab"
+MANIFEST, ALLOWLIST = "release-manifest.txt", "release-allowlist.txt"
+IGNORE_DIRS = {".git", "dist", "__pycache__"}
+IGNORE_FILES = {".DS_Store"}
+LOCAL_ONLY = {"KB-howto-install-lab-skill.md", "OWNER-CHECKLIST.md"}     # staging notes, in .gitignore, never committed
+EXECUTABLE = {"install.sh", "uninstall.sh"}
+FIXED_MTIME = 1577836800                                                 # 2020-01-01, unless SOURCE_DATE_EPOCH is set
+SYNTHETIC_CASES = {"01234567", "07654321"}
+EXAMPLE_MAIL = re.compile(r"@(?:[a-z0-9-]+\.)*example\.(?:com|org|net)$", re.I)
+HARD = [("home folder path", re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+"), lambda m: True),
+        ("e-mail address", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"), lambda m: not EXAMPLE_MAIL.search(m.group(0))),
+        ("case number", re.compile(r"(?<![\w.-])0\d{7}(?![\w-])"), lambda m: m.group(0) not in SYNTHETIC_CASES)]
+# generic words only: names of internal systems, customers and colleagues go into your local leak-names.txt, never here
+INTERNAL = re.compile(r"\bSDH\b|\bsdh-[a-z]+|\bslack\b|salesforce|force\.com|confluence|\bjira\b", re.I)
+PLACEHOLDERS = ("{REPO_URL}", "{RELEASE_URL}", "{KB_URL}")
+
+SCAN = r"""
+import json, os, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import labcore
+lk = labcore.leaks
+names, customers = lk.known_names()
+ctx = lk.context("engineering", other_customers=sorted(set(names) | set(customers)))
+hits = lk.scan(json.load(sys.stdin), ctx)
+json.dump({"names": len(set(names) | set(customers)), "rules": lk.RULES_VERSION,
+           "hits": [[h["file"], h["line"], h["rule"], h["excerpt"]] for h in hits]}, sys.stdout)
+"""
+
+
+def die(msg):
+    print(f"build-release: STOP - {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def mask(s):
+    return f"{s[:4]}*** ({len(s)} characters)"
+
+
+def read_manifest(root):
+    path = os.path.join(root, MANIFEST)
+    if not os.path.exists(path):
+        die(f"{MANIFEST} is missing")
+    section, out = None, {"archive": [], "repo": []}
+    for raw in open(path, encoding="utf-8"):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line in ("[archive]", "[repo]"):
+            section = line.strip("[]")
+        elif section is None:
+            die(f"{MANIFEST}: {line!r} comes before [archive] or [repo]")
+        else:
+            out[section].append(line)
+    both = out["archive"] + out["repo"]
+    dup = sorted({p for p in both if both.count(p) > 1})
+    if dup:
+        die(f"{MANIFEST} lists a file twice: {', '.join(dup)}")
+    return out
+
+
+def tree(root):
+    found = []
+    for d, dirs, files in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if x not in IGNORE_DIRS)
+        for name in sorted(files):
+            rel = os.path.relpath(os.path.join(d, name), root).replace(os.sep, "/")
+            if name in IGNORE_FILES or name.endswith(".pyc") or rel in LOCAL_ONLY:
+                continue
+            if os.path.islink(os.path.join(d, name)):
+                die(f"{rel} is a symlink; the repository holds real files only")
+            found.append(rel)
+    return found
+
+
+def read_version(root):
+    text = open(os.path.join(root, SKILL, "SKILL.md"), encoding="utf-8").read()
+    m = re.match(r"---\n(.*?)\n---\n", text, re.S)
+    v = re.search(r"^version:\s*[\"']?([^\s\"']+)", m.group(1), re.M) if m else None
+    if not v or not re.fullmatch(r"\d+\.\d+\.\d+", v.group(1)):
+        die(f"{SKILL}/SKILL.md needs `version: MAJOR.MINOR.PATCH` in its frontmatter")
+    engine = re.search(r'^SKILL_VERSION = "([^"]+)"', open(os.path.join(root, SKILL, "templates", "labcore", "__init__.py"), encoding="utf-8").read(), re.M)
+    if not engine or engine.group(1) != v.group(1):
+        die(f"SKILL.md says {v.group(1)} and labcore/__init__.py says {engine.group(1) if engine else 'nothing'}: they must be the same")
+    return v.group(1)
+
+
+def load_allow(root):
+    path, out = os.path.join(root, ALLOWLIST), set()
+    if os.path.exists(path):
+        for raw in open(path, encoding="utf-8"):
+            if raw.strip() and not raw.startswith("#"):
+                out.add(tuple(raw.rstrip("\n").split("\t")))
+    return out
+
+
+def gate_scan(root, texts):
+    """Returns (hard findings, [(file, line, rule, masked excerpt)] that need an allow-list line, scanner info)."""
+    hard, soft = [], []
+    for rel, text in sorted(texts.items()):
+        for i, line in enumerate(text.splitlines(), 1):
+            for kind, rx, bad in HARD:
+                for m in rx.finditer(line):
+                    if bad(m):
+                        hard.append(f"{rel}:{i}: {kind}: {mask(m.group(0))}")
+            for m in INTERNAL.finditer(line):
+                soft.append((rel, i, "internal word", mask(m.group(0))))
+    p = subprocess.run([sys.executable, "-I", "-B", "-c", SCAN, os.path.join(root, SKILL, "templates")], input=json.dumps(texts),
+                       capture_output=True, text=True, env={**os.environ, "LAB_NO_OPEN": "1"})
+    if p.returncode != 0:
+        die("the leak scanner did not run:\n  " + "\n  ".join((p.stderr or p.stdout).strip().splitlines()[-6:]))
+    res = json.loads(p.stdout)
+    soft += [(f, ln, "scanner: " + rule, ex) for f, ln, rule, ex in res["hits"]]
+    return hard, soft, res
+
+
+def run_tests(root, files):
+    with tempfile.TemporaryDirectory(prefix="lab-release-") as tmp:
+        for rel in files:
+            dest = os.path.join(tmp, rel)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            shutil.copyfile(os.path.join(root, rel), dest)
+        p = subprocess.run([sys.executable, "-I", "-B", os.path.join("tests", "test_lab.py")], cwd=os.path.join(tmp, SKILL),
+                           capture_output=True, text=True, env={**os.environ, "LAB_NO_OPEN": "1"})
+    out = (p.stderr or "") + (p.stdout or "")
+    ran = re.search(r"^Ran (\d+) tests", out, re.M)
+    if p.returncode != 0 or not ran or not re.search(r"^OK\b", out, re.M):
+        die("the skill tests fail on the staged copy:\n  " + "\n  ".join(out.strip().splitlines()[-8:]))
+    return int(ran.group(1))
+
+
+def tar_add(tar, arcname, data, mode, mtime, is_dir=False):
+    info = tarfile.TarInfo(arcname)
+    info.mode, info.mtime, info.uid, info.gid, info.uname, info.gname = mode, mtime, 0, 0, "", ""
+    if is_dir:
+        info.type = tarfile.DIRTYPE
+        tar.addfile(info)
+    else:
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Gate and package the lab skill. Publishes nothing.")
+    ap.add_argument("--root", default=HERE, help="repository root (default: the folder of this script)")
+    ap.add_argument("--out", default=None, help="output folder (default: <root>/dist)")
+    ap.add_argument("--check", action="store_true", help="run the gate and the tests, write nothing")
+    ap.add_argument("--print-hits", action="store_true", help="print every scan hit as an allow-list line and stop")
+    ap.add_argument("--allow-placeholders", action="store_true", help="staging only: accept the URL placeholders in shipped files")
+    ap.add_argument("--force", action="store_true", help="replace an existing archive of the same version that has other content")
+    a = ap.parse_args()
+    root = os.path.realpath(a.root)
+    out_dir = a.out or os.path.join(root, "dist")
+
+    # 1. the explicit list
+    man = read_manifest(root)
+    listed, present = set(man["archive"] + man["repo"]), set(tree(root))
+    if present - listed:
+        die(f"files that are not in {MANIFEST}: {', '.join(sorted(present - listed))}. Remove them, or add them after you have read them.")
+    if listed - present:
+        die(f"{MANIFEST} lists files that do not exist: {', '.join(sorted(listed - present))}")
+    stray = [p for p in man["archive"] if not (p.startswith(SKILL + "/") or "/" not in p)]
+    if stray:
+        die(f"[archive] may hold root files and {SKILL}/ only: {', '.join(stray)}")
+
+    # 2. version
+    version = read_version(root)
+    changelog = open(os.path.join(root, "CHANGELOG.md"), encoding="utf-8").read()
+    if not re.search(rf"^## \[?{re.escape(version)}\]?(?![\w.])", changelog, re.M):
+        die(f"CHANGELOG.md has no `## [{version}]` entry. Describe the release before building it.")
+
+    # 3-6. content
+    blobs = {rel: open(os.path.join(root, rel), "rb").read() for rel in sorted(listed)}
+    texts = {}
+    for rel, data in blobs.items():
+        try:
+            texts[rel] = data.decode("utf-8")
+        except UnicodeDecodeError:
+            die(f"{rel} is not UTF-8 text, so it cannot be scanned. The repository holds text files only.")
+    hard, soft, res = gate_scan(root, texts)
+    if a.print_hits:
+        for line in sorted({"\t".join((f, rule, ex)) for f, _, rule, ex in soft}):
+            print(line)
+        for h in hard:
+            print("# NO ALLOW-LIST FOR THIS ONE: " + h, file=sys.stderr)
+        return
+    if hard:
+        die("found data that may not be published (these rules have no allow-list, remove the data):\n  " + "\n  ".join(hard))
+    allow = load_allow(root)
+    new = [(f, ln, rule, ex) for f, ln, rule, ex in soft if (f, rule, ex) not in allow]
+    if new:
+        die(f"{len(new)} scan hits are not in {ALLOWLIST}:\n  " + "\n  ".join(f"{f}:{ln or '-'}: {rule}: {ex}" for f, ln, rule, ex in new) +
+            f"\nRemove the data. Only when a hit is fake test data or a generic path, add its line to {ALLOWLIST} "
+            "(`python3 build-release --print-hits` prints the lines).")
+    stale = sorted(allow - {(f, rule, ex) for f, _, rule, ex in soft})
+    if os.path.exists(os.path.join(root, SKILL, "references", "lab-index.jsonl")) or "<!-- lab:" in texts.get(f"{SKILL}/references/elastic-gotchas.md", ""):
+        die("per-case lab memory is inside the skill folder (lab-index.jsonl or `<!-- lab:` blocks). It belongs in a vault, never in a release.")
+    held = sorted(rel for rel in man["archive"] if any(ph in texts[rel] for ph in PLACEHOLDERS))
+    if held and not a.allow_placeholders:
+        die(f"placeholders {' and '.join(PLACEHOLDERS)} are still in: {', '.join(held)}. Replace them with the real URLs (see OWNER-CHECKLIST.md), "
+            "or pass --allow-placeholders for a staging build that will not be published.")
+
+    # 7. tests and shell syntax
+    for sh in sorted(EXECUTABLE):
+        p = subprocess.run(["bash", "-n", os.path.join(root, sh)], capture_output=True, text=True)
+        if p.returncode != 0:
+            die(f"{sh} does not parse: {p.stderr.strip()}")
+    ran = run_tests(root, [p for p in man["archive"] if p.startswith(SKILL + "/")])
+
+    print(f"lab skill {version}")
+    print(f"  files    {len(listed)} listed in {MANIFEST} ({len(man['archive'])} shipped), nothing unlisted in the tree")
+    print(f"  scan     no home path, no e-mail outside example domains, no real case number; scanner rules v{res['rules']} with {res['names']} local name(s): "
+          f"{len({(f, r, e) for f, _, r, e in soft})} hits, all reviewed in {ALLOWLIST}")
+    for s in stale:
+        print(f"  note     allow-list line no longer needed: {' | '.join(s)}")
+    if held:
+        print(f"  WARNING  staging build: placeholders left in {', '.join(held)}. Do not publish this archive.")
+    print(f"  tests    Ran {ran} tests - OK (staged copy, no Docker)")
+    if a.check:
+        print("Check only: nothing was written.")
+        return
+
+    # the archive
+    payload = {rel: blobs[rel] for rel in man["archive"]}
+    skill_files = {rel: data for rel, data in payload.items() if rel.startswith(SKILL + "/")}
+    payload["SHA256SUMS"] = "".join(f"{sha256(data)}  {rel}\n" for rel, data in sorted(skill_files.items())).encode()
+    payload["VERSION"] = (version + "\n").encode()
+    top = f"{SKILL}-skill-{version}"
+    mtime = int(os.environ.get("SOURCE_DATE_EPOCH", FIXED_MTIME))
+    dirs = {top} | {f"{top}/{os.path.dirname(rel)}" for rel in payload if "/" in rel}
+    for d in list(dirs):
+        while d.count("/") > 0:
+            d = os.path.dirname(d)
+            dirs.add(d)
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        entries = {d: None for d in dirs}
+        entries.update({f"{top}/{rel}": data for rel, data in payload.items()})
+        for arc in sorted(entries):
+            if entries[arc] is None:
+                tar_add(tar, arc, b"", 0o755, mtime, is_dir=True)
+            else:
+                tar_add(tar, arc, entries[arc], 0o755 if os.path.basename(arc) in EXECUTABLE else 0o644, mtime)
+    packed = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=packed, mtime=0) as gz:
+        gz.write(raw.getvalue())
+    blob = packed.getvalue()
+    digest = sha256(blob)
+
+    os.makedirs(out_dir, exist_ok=True)
+    archive = os.path.join(out_dir, f"{top}.tar.gz")
+    if os.path.exists(archive) and sha256(open(archive, "rb").read()) != digest and not a.force:
+        die(f"{archive} already exists with different content. A published version never changes: bump `version:` in SKILL.md and "
+            f"SKILL_VERSION, add a CHANGELOG.md entry, or pass --force if {version} was never published.")
+    for name in (f"{top}.tar.gz", f"{SKILL}-skill.tar.gz"):
+        with open(os.path.join(out_dir, name), "wb") as f:
+            f.write(blob)
+        with open(os.path.join(out_dir, name + ".sha256"), "w", encoding="utf-8") as f:
+            f.write(f"{digest}  {name}\n")
+    print(f"  archive  {archive} ({len(blob)} bytes), also as {SKILL}-skill.tar.gz")
+    print(f"  sha256   {digest}")
+    print("Nothing was published.")
+
+
+if __name__ == "__main__":
+    main()
